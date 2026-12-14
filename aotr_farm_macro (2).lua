@@ -76,8 +76,9 @@ local CONFIG = {
 
     Tick = 0.5,
 
-    MissionsPerCycle = 10, -- chưa đủ điều kiện tắt: đủ số này thì LEAVE
-    StopLevel = 80,        -- cấp tối thiểu (kèm rank A- trở lên) mới tắt việc LEAVE theo số mission
+    MissionsPerCycle = 10, -- cấp/rank chưa đủ điều kiện: đủ số này thì LEAVE
+    HighRankCycle = 70,    -- đủ điều kiện (cấp cao + rank cao): đủ số này thì LEAVE thay vì ngắt hẳn
+    StopLevel = 80,        -- cấp tối thiểu (kèm rank A- trở lên) mới áp dụng HighRankCycle
     MyLevel = 0,           -- script không đọc được cấp thì điền tay vào đây (0 = tự đọc)
     LeaveDelay = 3,        -- chờ trước khi bấm LEAVE
 
@@ -480,6 +481,11 @@ local function noLeave()
     return lv ~= nil and lv >= CONFIG.StopLevel and HIGH_RANKS[state.rank or ""] == true
 end
 
+-- Chưa đọc được cấp hoặc rank thì theo mốc thường (10); đủ điều kiện cấp cao thì theo mốc 70
+local function cycleLimit()
+    return noLeave() and CONFIG.HighRankCycle or CONFIG.MissionsPerCycle
+end
+
 -- ======================= MENU (tạo sớm nhất có thể) =======================
 local createMission -- khai báo trước, định nghĩa ở dưới
 local saveState
@@ -606,7 +612,7 @@ local function buildMenu()
         while gui.Parent do
             acc.Text = ("Acc: %s\nCấp: %s  |  Rank: %s\nMission: %s  |  Tổng: %d\nShadow ban: %s")
                 :format(player.Name, getLevel() or "?", state.rank or "?",
-                    noLeave() and tostring(state.count) or (state.count .. "/" .. CONFIG.MissionsPerCycle),
+                    (state.count .. "/" .. cycleLimit()),
                     state.total or 0, banStatus)
             task.wait(1)
         end
@@ -668,7 +674,7 @@ local function buildMenu()
         while gui.Parent do
             local stopped = state.stopCreate
             mini.Text = ("%s %d%s"):format(stopped and "DỪNG" or "AOTR", state.count,
-                noLeave() and "" or ("/" .. CONFIG.MissionsPerCycle))
+                ("/" .. cycleLimit()))
             mini.TextColor3 = stopped and Color3.fromRGB(255, 90, 90) or Color3.new(1, 1, 1)
             task.wait(0.5)
         end
@@ -1896,11 +1902,6 @@ end
 local wasEnd = false
 local leaveTries = 0
 
--- Chưa đọc được cấp hoặc rank thì vẫn LEAVE như thường
-local function cycleOn()
-    return not noLeave()
-end
-
 local function handleEnd()
     if not wasEnd then
         wasEnd = true
@@ -1909,13 +1910,13 @@ local function handleEnd()
         saveState()
         log("Xong mission", state.count, "| cấp", getLevel() or "?", "| rank", state.rank or "?")
     end
-    local full = cycleOn() and state.count >= CONFIG.MissionsPerCycle
+    local full = state.count >= cycleLimit()
     task.wait(full and CONFIG.LeaveDelay or 2)
 
     if full then
         local leave = findLeaveButton()
         if leave then
-            log(("Đủ %d mission -> bấm LEAVE"):format(CONFIG.MissionsPerCycle))
+            log(("Đủ %d mission -> bấm LEAVE"):format(cycleLimit()))
             -- Lưu trước vì bấm xong có thể teleport ngay
             state.count = 0
             state.inMission = false
@@ -1924,7 +1925,7 @@ local function handleEnd()
             task.wait(3)
             if findLeaveButton() then
                 -- Bấm chưa ăn: giữ mốc đủ số mission để vòng sau bấm lại (không bấm Tạo lại)
-                state.count = CONFIG.MissionsPerCycle
+                state.count = cycleLimit()
                 saveState()
                 log("LEAVE chưa ăn, sẽ bấm lại")
             end
