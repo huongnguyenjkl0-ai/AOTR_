@@ -1,7 +1,7 @@
 -- AOTR Farm (dùng macro đã ghi bằng Recorder)
 -- Tạo mission: Topbar Gear_Up > PLAY > Missions > bấm ">" tới rank cao nhất > CREATE > MODIFIERS > (bật modifier) > BACK > KICK người lạ > START
 -- Nếu rank cao nhất không tạo được thì tự bấm "<" lùi 1 nấc rồi thử CREATE lại.
--- Mission tạo được ở rank A- đến S-: chỉ bấm "Tạo lại", không LEAVE. Rank thấp hơn: đủ 10 mission thì LEAVE rồi tạo mới.
+-- Cấp 80 trở lên VÀ rank mission A- trở lên: chỉ bấm "Tạo lại", không LEAVE. Còn lại: đủ 10 mission thì LEAVE rồi tạo mới.
 -- Ở ngoài lobby thì tự tạo mission.
 -- Chạy nền: kick người chơi vừa vào ngay lập tức + tự bấm YES khi hiện "Are you still playing?"
 
@@ -76,13 +76,15 @@ local CONFIG = {
 
     Tick = 0.5,
 
-    MissionsPerCycle = 10, -- rank thấp hơn A-: đủ số này thì LEAVE
+    MissionsPerCycle = 10, -- chưa đủ điều kiện tắt: đủ số này thì LEAVE
+    StopLevel = 80,        -- cấp tối thiểu (kèm rank A- trở lên) mới tắt việc LEAVE theo số mission
+    MyLevel = 0,           -- script không đọc được cấp thì điền tay vào đây (0 = tự đọc)
     LeaveDelay = 3,        -- chờ trước khi bấm LEAVE
 
     FullCheckDump = false, -- true = ghi MỌI giá trị vào aotr_check.txt khi kiểm tra shadow ban (chậm hơn)
 
     -- Thời gian chờ (giây). Tốc độ tạo mission nằm ở phần STEPS bên dưới.
-    LobbyDelay = 2,       -- ở menu bao lâu thì bắt đầu tạo mission
+    LobbyDelay = 0.8,       -- ở menu bao lâu thì bắt đầu tạo mission
 }
 
 -- Các bước tạo mission, lấy đúng thứ tự và thời gian chờ từ macro mới nhất bạn ghi
@@ -433,9 +435,53 @@ local function parseRank(sig)
     return nil
 end
 
+-- ======================= ĐỌC CẤP (LEVEL) =======================
+local state = { count = 0, inMission = false, stopCreate = false }
+local slotLevel -- đọc từ ô slot A, ví dụ "Bozado, Cấp 100"
+local savedLevel -- cấp đã lưu từ lần trước
+local LEVEL_PATTERNS = { "cấp%s*(%d+)", "cẤp%s*(%d+)", "level%s*(%d+)", "lvl%.?%s*(%d+)", "lv%.?%s*(%d+)" }
+
+local function readSlotLevel()
+    local slot = findByPath({ "Interface", "Title_Screen", "Slots", "A" })
+    if not slot then
+        return
+    end
+    for _, d in ipairs(slot:GetDescendants()) do
+        if (d:IsA("TextLabel") or d:IsA("TextButton")) and visible(d) then
+            local t = string.lower(d.Text)
+            for _, pat in ipairs(LEVEL_PATTERNS) do
+                local n = tonumber(string.match(t, pat))
+                if n then
+                    slotLevel = n
+                    return
+                end
+            end
+        end
+    end
+end
+
+local function getLevel()
+    if CONFIG.MyLevel > 0 then
+        return CONFIG.MyLevel
+    end
+    local live = tonumber(player:GetAttribute("Level"))
+    local stats = player:FindFirstChild("leaderstats")
+    local value = stats and (stats:FindFirstChild("Level") or stats:FindFirstChild("Cấp"))
+    if not live and value then
+        live = tonumber(value.Value)
+    end
+    local best = math.max(live or 0, slotLevel or 0, savedLevel or 0)
+    return best > 0 and best or nil
+end
+
+-- Chỉ true khi ĐỦ CẢ HAI: cấp >= StopLevel và rank A- trở lên
+local function noLeave()
+    local lv = getLevel()
+    return lv ~= nil and lv >= CONFIG.StopLevel and HIGH_RANKS[state.rank or ""] == true
+end
+
 -- ======================= MENU (tạo sớm nhất có thể) =======================
 local createMission -- khai báo trước, định nghĩa ở dưới
-local state = { count = 0, inMission = false, stopCreate = false }
 local saveState
 
 local function buildMenu()
@@ -558,9 +604,9 @@ local function buildMenu()
 
     task.spawn(function()
         while gui.Parent do
-            acc.Text = ("Acc: %s  |  Rank: %s\nMission: %s  |  Tổng: %d\nShadow ban: %s")
-                :format(player.Name, state.rank or "?",
-                    HIGH_RANKS[state.rank or ""] and tostring(state.count) or (state.count .. "/" .. CONFIG.MissionsPerCycle),
+            acc.Text = ("Acc: %s\nCấp: %s  |  Rank: %s\nMission: %s  |  Tổng: %d\nShadow ban: %s")
+                :format(player.Name, getLevel() or "?", state.rank or "?",
+                    noLeave() and tostring(state.count) or (state.count .. "/" .. CONFIG.MissionsPerCycle),
                     state.total or 0, banStatus)
             task.wait(1)
         end
@@ -622,7 +668,7 @@ local function buildMenu()
         while gui.Parent do
             local stopped = state.stopCreate
             mini.Text = ("%s %d%s"):format(stopped and "DỪNG" or "AOTR", state.count,
-                HIGH_RANKS[state.rank or ""] and "" or ("/" .. CONFIG.MissionsPerCycle))
+                noLeave() and "" or ("/" .. CONFIG.MissionsPerCycle))
             mini.TextColor3 = stopped and Color3.fromRGB(255, 90, 90) or Color3.new(1, 1, 1)
             task.wait(0.5)
         end
@@ -857,6 +903,18 @@ local function notifyShown()
     return isButton(n) and visible(n)
 end
 
+-- Đóng thông báo cho tới khi yên hẳn 0.4 giây (thông báo có thể hiện trễ)
+local function settleNotify()
+    local start = tick()
+    local quiet = tick()
+    while tick() - quiet < 0.4 and tick() - start < 4 do
+        if closeNotifyIfAny(0) then
+            quiet = tick()
+        end
+        task.wait(0.05)
+    end
+end
+
 local function findForward()
     local btn = findByPath(FORWARD)
     if isButton(btn) and visible(btn) then
@@ -873,7 +931,24 @@ local function findBackward()
     return findByExactText("<")
 end
 
+local MIN_FORWARD = 5 -- luôn bấm ">" đủ số lần này (giống macro), rồi mới dò tiếp tới rank cao nhất
+
 local function pressMaxDifficulty(step)
+    task.wait(0.8) -- chờ màn hình chọn độ khó tải xong
+    for _ = 1, MIN_FORWARD do
+        if state.stopCreate or env.AOTR_SESSION ~= SESSION then
+            return false
+        end
+        closeNotifyIfAny(0)
+        local btn = findForward()
+        if not btn then
+            break
+        end
+        quickPress(btn)
+        task.wait(0.35)
+    end
+    settleNotify()
+
     local last = diffSignature()
     local readable = last ~= ""
     if readable then
@@ -920,106 +995,99 @@ local function pressMaxDifficulty(step)
             return true
         end
 
-        -- Giai đoạn 2: xác nhận thật sự hết nấc (đợi giao diện ổn định, thử bấm thêm 1 lần)
-        task.wait(0.15)
-        local btn = findForward()
-        if not btn then
+        -- Giai đoạn 2: xác nhận thật sự hết nấc (thử thêm 2 lần, mỗi lần chờ giao diện kịp đổi)
+        local moved = false
+        for _ = 1, 2 do
+            settleNotify() -- dẹp thông báo cũ để không bị hiểu nhầm
+            local btn = findForward()
+            if not btn then
+                return true
+            end
+            local before = diffSignature()
+            press(btn) -- bấm chậm mà chắc
+            presses += 1
+            local t0 = tick()
+            repeat
+                task.wait(0.05)
+            until diffSignature() ~= before or tick() - t0 > 1
+            if diffSignature() ~= before then
+                last = diffSignature() -- vẫn còn lên được: quay lại spam tiếp
+                moved = true
+                break
+            end
+        end
+        if not moved then
+            settleNotify()
+            log("Đã tới độ khó cao nhất:", diffSignature())
             return true
         end
-        local before = diffSignature()
-        quickPress(btn)
-        presses += 1
-        local t0 = tick()
-        repeat
-            task.wait(0.03)
-        until diffSignature() ~= before or notifyShown() or tick() - t0 > 0.4
-        closeNotifyIfAny(0)
-        local after = diffSignature()
-        if after == before then
-            log("Đã tới độ khó cao nhất:", after)
-            return true
-        end
-        last = after -- vẫn còn lên được: quay lại spam tiếp
     end
     return true
 end
 
--- Bấm CREATE; nếu không thấy nút CREATE hoặc MODIFIERS không hiện (rank chưa tạo được)
--- thì bấm "<" lùi 1 nấc rồi thử lại, cho tới khi tạo được
+-- Bấm CREATE ở rank hiện tại; thử đủ CREATE_TRIES lần mà MODIFIERS vẫn không hiện thì mới lùi 1 nấc
+local CREATE_TRIES = 2   -- số lần thử ở mỗi rank trước khi lùi
+local CREATE_WAIT = 2.5  -- giây chờ nút MODIFIERS hiện ra sau khi bấm CREATE
+
+local function modifyShown()
+    local m = findByPath(MODIFY_PATH)
+    return isButton(m) and visible(m)
+end
+
 local function pressCreate(step)
     for attempt = 1, MAX_DIFF_PRESSES do
-        if state.stopCreate or env.AOTR_SESSION ~= SESSION then
-            return false
-        end
-
-        closeNotifyIfAny(0)
-        local rankText = diffSignature() -- đọc trước khi bấm CREATE
-        local pressed = false
-        if attempt == 1 then
-            -- lần đầu: giao diện có thể còn đang tải nên chờ lâu hơn một chút
-            pressed = pressStep(step)
-        else
-            -- các lần sau (đang lùi rank): ~0.2s không thấy CREATE là lùi tiếp
-            local btn = findByPath(step.path)
+        local rankText = diffSignature()
+        for try = 1, CREATE_TRIES do
+            if state.stopCreate or env.AOTR_SESSION ~= SESSION then
+                return false
+            end
+            settleNotify() -- thông báo sót lại từ lúc bấm ">" phải đóng hết trước
+            if not modifyShown() then
+                local btn = findByPath(step.path)
+                if not (isButton(btn) and visible(btn)) then
+                    btn = findByExactText(step.text)
+                end
+                if btn then
+                    press(btn)
+                else
+                    log("Không thấy nút CREATE")
+                end
+            end
             local t0 = tick()
-            while not (isButton(btn) and visible(btn)) and tick() - t0 < 0.2 do
-                task.wait(0.02)
-                btn = findByPath(step.path)
-            end
-            if not (isButton(btn) and visible(btn)) then
-                btn = findByExactText(step.text) -- quét theo chữ đúng 1 lần
-            end
-            if btn and visible(btn) then
-                quickPress(btn)
-                pressed = true
-            end
-        end
-
-        local created = false
-        if pressed then
-            -- bấm xong, thấy nút MODIFIERS là tạo được; game báo thông báo = không tạo được
-            local deadline = tick() + 0.5
-            repeat
-                local m = findByPath(MODIFY_PATH)
-                if isButton(m) and visible(m) then
-                    created = true
+            while not modifyShown() and tick() - t0 < CREATE_WAIT do
+                task.wait(0.05)
+                -- game báo lỗi thì không cần chờ hết giờ (nhưng vẫn cho ít nhất 1 giây)
+                if notifyShown() and tick() - t0 > 1 then
                     break
                 end
-                if notifyShown() then
-                    closeNotifyIfAny(0)
-                    deadline = math.min(deadline, tick() + 0.2) -- kiểm tra MODIFIERS lần cuối rồi lùi
-                end
-                task.wait(0.02)
-            until tick() > deadline
-        else
-            log("Không thấy nút CREATE ở rank:", diffSignature())
-        end
-        if created then
-            state.rank = parseRank(rankText)
-            saveState()
-            log("Tạo được rank:", state.rank or ("không đọc được (" .. rankText .. ")"))
-            return true
+            end
+            if modifyShown() then
+                state.rank = parseRank(rankText)
+                saveState()
+                log("Tạo được rank:", state.rank or ("không đọc được (" .. rankText .. ")"))
+                return true
+            end
+            log("CREATE chưa được, lần", try, "| rank:", parseRank(rankText) or rankText)
         end
 
-        closeNotifyIfAny(0)
+        settleNotify()
         local back = findBackward()
         if not back then
             log("Không tạo được và không thấy nút < để lùi")
             return false
         end
-        log("Rank này chưa tạo được, lùi 1 nấc (lần " .. attempt .. ")")
-        quickPress(back)
-        task.wait(0.04)
-        closeNotifyIfAny(0)
+        log("Rank này không tạo được, lùi 1 nấc (lần " .. attempt .. ")")
+        press(back)
+        task.wait(0.3)
     end
     return false
 end
 
 -- ======================= CHỌN MODIFIER (nhanh + kiểm tra từng cái) =======================
 local MOD_VERIFY_WAIT = 0.5 -- chờ tối đa bấy nhiêu giây để thấy ô modifier đổi trạng thái sau khi bấm
-local MOD_GAP = 0.04        -- nghỉ giữa 2 modifier
+local MOD_GAP = 0.01        -- nghỉ giữa 2 modifier
 local MOD_RETRIES = 3       -- số vòng bấm lại cho những modifier chưa chắc đã bật
-local MOD_SWEEPS = 2        -- số lần rà soát lại toàn bộ sau khi bấm xong
+local MOD_SWEEPS = 3        -- số lần rà soát lại toàn bộ sau khi bấm xong
 -- Các cách bấm: lần đầu dùng phím Enter, bấm lại thì đổi sang cách khác phòng khi cách cũ bị game bỏ qua
 local METHODS = { "key", "activated", "click", "mouse" }
 
@@ -1200,7 +1268,7 @@ local function tryToggle(name, verify, findTimeout, rec, method)
             pcall(function()
                 GuiService.SelectedObject = btn
             end)
-            sel, settled = snapStable(box, 0.06, 0.35)
+            sel, settled = snapStable(box, 0.03, 0.35)
             if not settled then
                 noisy = true
             end
@@ -1224,7 +1292,7 @@ local function tryToggle(name, verify, findTimeout, rec, method)
     repeat
         task.wait(0.04)
         if toggled(snap(box)) then
-            task.wait(0.08) -- đợi đứng yên rồi đọc lại cho chắc
+            task.wait(0.04) -- đợi đứng yên rồi đọc lại cho chắc
             if toggled(snap(box)) then
                 rec.off[name] = base
                 rec.pending[name] = nil
@@ -1459,6 +1527,7 @@ pcall(function()
         state.lobbyPlaceId = data.lobbyPlaceId
         state.total = data.total
         state.rank = data.rank
+        state.level, state.levelUser = data.level, data.levelUser
         state.miniX, state.miniY = data.miniX, data.miniY
         state.stage = data.stage
         state.modDone = data.modDone
@@ -1469,11 +1538,14 @@ pcall(function()
         state.lobbyPlaceId = env.AOTR_FARM_STATE.lobbyPlaceId
         state.total = env.AOTR_FARM_STATE.total
         state.rank = env.AOTR_FARM_STATE.rank
+        state.level, state.levelUser = env.AOTR_FARM_STATE.level, env.AOTR_FARM_STATE.levelUser
         state.miniX, state.miniY = env.AOTR_FARM_STATE.miniX, env.AOTR_FARM_STATE.miniY
         state.stage = env.AOTR_FARM_STATE.stage
         state.modDone = env.AOTR_FARM_STATE.modDone
     end
 end)
+
+savedLevel = state.levelUser == player.UserId and state.level or nil -- không dùng cấp của acc khác
 
 if env.AOTR_REFRESH_STOP then
     pcall(env.AOTR_REFRESH_STOP)
@@ -1496,7 +1568,7 @@ table.insert(connections, player.Idled:Connect(function()
     end)
 end))
 
-local SCRIPT_URL = "" -- link raw của script này (nếu có)
+local SCRIPT_URL = "https://raw.githubusercontent.com/huongnguyenjkl0-ai/AOTR_/refs/heads/main/aotr_farm_macro%20(2).lua" -- link raw của script này
 local SCRIPT_FILE = "aotr_farm_macro.lua" -- hoặc lưu file này vào thư mục workspace của executor
 local queueFn = queue_on_teleport or (syn and syn.queue_on_teleport) or (fluxus and fluxus.queue_on_teleport)
 
@@ -1575,11 +1647,16 @@ end)
 
 -- ======================= MÀN HÌNH TIÊU ĐỀ -> VÀO LOBBY =======================
 -- Ưu tiên từ trên xuống; retry = bao lâu thì được bấm lại cùng một nút
+-- Theo macro: CHỌN slot A -> AFK_Zone -> PLAY -> NO -> PLAY -> vào lobby trong danh sách
+-- once = chỉ bấm 1 lần; after = chờ thêm sau khi bấm cho game kịp phản hồi
 local TITLE_STEPS = {
-    { path = { "Interface", "Warning", "Prompt", "Main", "No" }, label = "NO", retry = 0.5 },
-    { path = { "Interface", "Title_Screen", "Slots", "A", "Select_A" }, label = "CHỌN slot A", retry = 0.5 },
-    { path = { "Interface", "Title_Screen", "Buttons", "Play", "Interact" }, label = "PLAY", retry = 1 },
+    { path = { "Interface", "Warning", "Prompt", "Main", "No" }, label = "NO", retry = 0.25 },
+    { path = { "Interface", "Lobbies", "Main", "Inner", "Lobby", "Inner", "Interact" }, label = "Vào lobby", retry = 0.8 },
+    { path = { "Interface", "Title_Screen", "Slots", "A", "Select_A" }, label = "CHỌN slot A", retry = 0.25 },
+    { path = { "Interface", "Title_Screen", "Buttons", "AFK_Zone", "Interact" }, label = "AFK_Zone", retry = 0.4, once = true, after = 0.25 },
+    { path = { "Interface", "Title_Screen", "Buttons", "Play", "Interact" }, label = "PLAY", retry = 0.4 },
 }
+local pressedOnce = {}
 
 local function titleButtonVisible(step)
     local b = findByPath(step.path)
@@ -1590,7 +1667,12 @@ local function titleButtonVisible(step)
 end
 
 local function titleVisible()
-    return titleButtonVisible(TITLE_STEPS[2]) ~= nil or titleButtonVisible(TITLE_STEPS[3]) ~= nil
+    for i = 2, #TITLE_STEPS do -- mọi nút trừ bảng NO
+        if titleButtonVisible(TITLE_STEPS[i]) then
+            return true
+        end
+    end
+    return false
 end
 
 -- Bấm liên tục nút nào đang hiện cho tới khi qua hẳn màn hình tiêu đề
@@ -1601,14 +1683,25 @@ local function enterLobby()
     local goneSince
     while tick() < deadline and env.AOTR_SESSION == SESSION and autoEnabled do
         local found = false
+        pcall(readSlotLevel)
+        if slotLevel and (slotLevel ~= state.level or state.levelUser ~= player.UserId) then
+            state.level, state.levelUser, savedLevel = slotLevel, player.UserId, slotLevel
+            saveState()
+        end
         for i, step in ipairs(TITLE_STEPS) do
-            local b = titleButtonVisible(step)
+            local b = not pressedOnce[i] and titleButtonVisible(step)
             if b then
                 found = true
                 if tick() - (lastPress[i] or 0) >= step.retry then
                     lastPress[i] = tick()
                     log("Bấm:", step.label)
                     pcall(press, b)
+                    if step.once then
+                        pressedOnce[i] = true
+                    end
+                    if step.after then
+                        task.wait(step.after)
+                    end
                 end
                 break
             end
@@ -1617,11 +1710,11 @@ local function enterLobby()
             goneSince = nil
         else
             goneSince = goneSince or tick()
-            if tick() - goneSince > 1.5 then
+            if tick() - goneSince > 3 then
                 return -- đã qua màn hình tiêu đề
             end
         end
-        task.wait(0.1)
+        task.wait(0.03)
     end
 end
 
@@ -1803,9 +1896,9 @@ end
 local wasEnd = false
 local leaveTries = 0
 
--- Rank A- đến S- thì tắt hẳn việc LEAVE theo số mission (chưa đọc được rank thì vẫn LEAVE như thường)
+-- Chưa đọc được cấp hoặc rank thì vẫn LEAVE như thường
 local function cycleOn()
-    return not HIGH_RANKS[state.rank or ""]
+    return not noLeave()
 end
 
 local function handleEnd()
@@ -1814,7 +1907,7 @@ local function handleEnd()
         state.count += 1
         state.total = (state.total or 0) + 1
         saveState()
-        log("Xong mission", state.count, "| rank", state.rank or "?")
+        log("Xong mission", state.count, "| cấp", getLevel() or "?", "| rank", state.rank or "?")
     end
     local full = cycleOn() and state.count >= CONFIG.MissionsPerCycle
     task.wait(full and CONFIG.LeaveDelay or 2)
@@ -2179,6 +2272,30 @@ task.spawn(function()
             end
         end)
         task.wait(0.03)
+    end
+end)
+
+-- ======================= TỰ ĐÓNG BẢNG DAILY REWARDS (dấu X) =======================
+-- Đường dẫn nút X lấy từ macro bạn ghi
+local LOGIN_CLOSE = { "Interface", "Login", "Login_Close", "Close" }
+
+task.spawn(function()
+    local tries = 0
+    while env.AOTR_SESSION == SESSION do
+        local delay = 0.5
+        pcall(function()
+            local b = findByPath(LOGIN_CLOSE)
+            if autoEnabled and b and shown(b) then
+                log("Thấy bảng Daily Rewards -> bấm X")
+                -- bấm chưa ăn thì vòng sau đổi cách bấm
+                activate(b, METHODS[(tries % #METHODS) + 1])
+                tries += 1
+                delay = 1
+            else
+                tries = 0
+            end
+        end)
+        task.wait(delay)
     end
 end)
 
